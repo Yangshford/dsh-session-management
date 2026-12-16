@@ -141,7 +141,7 @@ window.__ModuleLoader__.load({id,factory(require){
       const w = workspaces.get(r.project)
       return w ? [w.group,w.title].filter(Boolean).join(' / ') : r.cwd
     }
-    const unlocked = row && !row.live && !row.children
+    const unlocked = row && !row.live && !row.childLive
     async function perform(fn) {
       if (busy) return
       setBusy(true);setIssues([]);setError('');setNotice('');setCreated('')
@@ -230,7 +230,7 @@ window.__ModuleLoader__.load({id,factory(require){
       for (const [index,item] of eligible.entries()) {
         setProgress('正在处理 '+(index+1)+' / '+eligible.length)
         try {
-          last = await api({action:page,id:item.id,revision:item.revision,project,title:item.title})
+          last = await api({action:page,id:item.id,revision:item.revision,tree:item.tree,project,title:item.title})
           if (last.warning) warnings.push(item.title+' · '+last.warning)
         } catch(e) { failures.push(item.title+' · '+e.message) }
       }
@@ -254,7 +254,7 @@ window.__ModuleLoader__.load({id,factory(require){
     function submit() {
       perform(async()=>{
         if (transferring) return transfer()
-        const out = await api({action:page,id:row?.id,revision:row?.revision,project,title,confirm,format,...source.current})
+        const out = await api({action:page,id:row?.id,revision:row?.revision,tree:row?.tree,project,title,confirm,format,...source.current})
         if (page==='export') {save(out);setNotice('已请求下载 '+out.name);return}
         choose()
         if(page==='import'){setFilter(project);setSearch('')}
@@ -267,8 +267,10 @@ window.__ModuleLoader__.load({id,factory(require){
       && (r.title+' '+projectName(r)+' '+r.cwd+' '+r.id).toLowerCase().includes(search.trim().toLowerCase()))
     const checked = visible.filter(r=>selected.has(r.id))
     const transferring = ['move','copy','trash'].includes(page)
-    const movable = batch.filter(r=>!r.live && !r.children)
+    const movable = batch.filter(r=>!r.live && !r.childLive)
     const eligible = page==='copy'?batch:movable.filter(r=>page!=='move'||!project||r.project!==project)
+    const descendants = (page==='delete'?[row]:eligible).reduce((count,r)=>count+(r?.children || 0),0)
+    const occupied = row?.childLive?'子会话仍由 DSH 占用，暂时无法整组操作。':'DSH 仍占用此会话，请重启后从其他会话进入管理。'
     const eligibleIds = new Set(eligible.map(item=>item.id))
     const exclude = new Set(page==='move' && movable.length && movable.every(r=>r.project===movable[0].project)
       ? [movable[0].project] : [])
@@ -302,7 +304,7 @@ window.__ModuleLoader__.load({id,factory(require){
         <p>恢复到原工作区。迁移时创建的目标副本会保留。</p>
         {!busy && !trash.length && !error && <p className="empty">回收站为空</p>}
         {trash.map(item=><div className="row" key={item.key}>
-          <div className="entry"><span>{item.title}</span><small title={item.cwd}>{date(item.time)} · {item.cwd}</small></div>
+          <div className="entry"><span>{item.title}</span><small title={item.cwd}>{date(item.time)}{item.children?.length?' · 含 '+item.children.length+' 条子会话':''} · {item.cwd}</small></div>
           <Button name="restore" hint="恢复会话" disabled={busy} onClick={()=>recover(item.key)}>恢复</Button>
         </div>)}
       </div> : !page ? <div className="body">
@@ -327,17 +329,17 @@ window.__ModuleLoader__.load({id,factory(require){
             <input type="checkbox" aria-label={'选择 '+r.title} disabled={busy} checked={selected.has(r.id)} onChange={()=>toggle(r)}/>
             <button className="entry" disabled={busy} onPointerDown={e=>start(e,r)} onPointerMove={e=>track(e)} onPointerUp={e=>track(e,true)}
               onPointerCancel={()=>{pointer.current=null;setDrag('')}} onClick={e=>{if(!e.detail||!suppress.current)r.archived?choose('actions',r):open(r.id)}} title={r.title+'\n'+r.cwd}>
-              <span>{r.title}</span><small>{r.pinned?'置顶 · ':''}{projectName(r)} · {date(r.time)}{r.live?' · 已打开':''}</small>
+              <span>{r.title}</span><small>{r.pinned?'置顶 · ':''}{projectName(r)} · {date(r.time)}{r.children?' · '+r.children+' 条子会话':''}{r.live?' · 已打开':r.childLive?' · 子会话已打开':''}</small>
             </button>
-            <div className="quick"><Button disabled={busy} name="rename" onClick={()=>choose('rename',r)}/><Button disabled={busy} name={r.live||r.children?'copy':'move'} onClick={()=>choose(r.live||r.children?'copy':'move',r)}/><Button disabled={busy} name="export" onClick={()=>choose('export',r)}/></div>
+            <div className="quick"><Button disabled={busy} name="rename" onClick={()=>choose('rename',r)}/><Button disabled={busy} name={r.live||r.childLive?'copy':'move'} onClick={()=>choose(r.live||r.childLive?'copy':'move',r)}/><Button disabled={busy} name="export" onClick={()=>choose('export',r)}/></div>
             <Button name="more" hint="更多操作" disabled={busy} onClick={()=>choose('actions',r)}/>
           </div>)}
           {!visible.length&&!busy&&<p className="empty">{search?'没有匹配的会话':'暂无会话'}</p>}</div>
-          <footer>拖到左侧文件夹以迁移 · 已打开或含子会话的记录可复制</footer>
+          <footer>拖到左侧文件夹以迁移 · 子会话随主会话一起迁移</footer>
         </section>
       </div>:<form onSubmit={e=>{e.preventDefault();if(!disabled && page!=='actions')submit()}}>
         {transferring && !row && <details className="summary"><summary>已选择 {batch.length} 条会话 · 将处理 {eligible.length} 条</summary>
-          {batch.map(r=><small key={r.id}>{r.title} · {projectName(r)}{!eligibleIds.has(r.id)?' · 跳过':''}</small>)}
+          {batch.map(r=><small key={r.id}>{r.title} · {projectName(r)}{r.children?' · 含 '+r.children+' 条子会话':''}{!eligibleIds.has(r.id)?' · 跳过':''}</small>)}
         </details>}
         {row && <div className="summary"><b>{row.title}</b><small>{row.cwd}</small></div>}
         {page==='actions' && <div className="options">{['rename','move','copy','export',row.archived?'restore':'archive','trash','delete'].map(k=><Button key={k} name={k} className={k==='delete'?'danger':''} onClick={()=>choose(k,row)}>{labels[k]}</Button>)}</div>}
@@ -361,18 +363,20 @@ window.__ModuleLoader__.load({id,factory(require){
         {page==='export' && <><label>导出格式<select value={format} onChange={e=>setFormat(e.target.value)}>{Object.keys(formats).map(k=><option key={k} value={k}>{formats[k]}</option>)}</select></label>
           <p>{{codex:'将文件放入 CODEX_HOME/sessions/年/月/日，使用 codex resume 和文件名中的 UUID 续聊。',qoder:'将 JSONL 放入 ~/.qoder/projects/ 对应项目目录，使用文件名中的 ID 恢复。',opencode:'在目标项目中执行 opencode import 文件路径。',dsh:'可用本插件重新导入。',markdown:'适合阅读和分享。'}[format]}</p></>}
         {(page==='export'||preview)&&<p>只转换用户与助手的文本。工具、推理、附件及环境指令不会转移。请留意正文中的敏感信息。</p>}
+        {(transferring||page==='delete') && descendants>0 &&
+          <p className={['trash','delete'].includes(page)?'danger':''}>所有层级的 {descendants} 条子会话将一并{{move:'迁移',copy:'复制',trash:'移入回收站',delete:'永久删除'}[page]}。</p>}
         {page==='move' && !!movable.length && <p>迁移使用新 ID。核对副本后，原记录移入回收站，项目文件保持原位。</p>}
         {page==='trash' && <p>删除的会话可从「设置 → 会话管理 → 会话回收站」恢复，磁盘上的项目文件会保留。</p>}
         {['move','trash'].includes(page) && eligible.length<batch.length && <p className="danger">
-          {row ? (row.children?'此会话包含子会话，只能复制。':'DSH 仍占用此会话，请重启后从其他会话进入管理。') :
-            '跳过 '+(batch.length-eligible.length)+' 条已打开、含子会话或已在目标目录的记录。'}
+          {row ? occupied :
+            '跳过 '+(batch.length-eligible.length)+' 条主会话或子会话已打开、或已在目标目录的记录。'}
           {page==='move' && movable.length<batch.length && <button type="button" disabled={busy}
             onClick={()=>choose('copy',row,project,batch)}>改为复制</button>}
         </p>}
         {page==='copy' && <p>保留原会话，在目标目录建立独立副本。</p>}
         {page==='archive' && <p>会话移至「已归档」，可以随时恢复。</p>}
         {page==='restore' && <p>会话将重新出现在项目列表中。</p>}
-        {page==='delete'&&!unlocked&&<p className="danger">{row.children?'含有子会话，当前仅允许复制。':'此会话仍由 DSH 持有，请重启后从其他会话进入管理。'}</p>}
+        {page==='delete'&&!unlocked&&<p className="danger">{occupied}</p>}
         {page==='delete'&&unlocked&&<label><p className="danger">永久删除该会话的本地日志，无法撤销。项目文件、外部源会话及独立附件不受影响。</p>
           输入会话 ID 的末 6 位「{row.id.slice(-6)}」确认<input autoComplete="off" value={confirm} onChange={e=>setConfirm(e.target.value)}/></label>}
         {page!=='actions'&&(page!=='import'||preview)&&<div className="bottom"><button type="button" disabled={busy} onClick={back}>取消</button><button type="submit" disabled={disabled} className={['delete','trash'].includes(page)?'remove':'primary'}>{labels[page]}{batch.length>1?' · '+eligible.length:''}</button></div>}

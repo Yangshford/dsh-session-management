@@ -7,6 +7,7 @@ import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdtemp, rm, mkdir, writeFile, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join,dirname } from 'node:path'
+import { relocate } from '../lib/tree.js'
 import { manager } from '../lib/manager.js'
 import { decode,encode } from '../lib/formats.js'
 
@@ -140,4 +141,161 @@ test('activity blocks recycling and moving without affecting copies',async t=>{
   await run({action:'copy',id,project:'two'})
   assert.equal((await db.list()).length,2)
   assert.ok(await db.stat(id))
+})
+
+async function logOf(db,id) {
+  const h = await db.open(id,'read')
+  try { return (await h.read()).events } finally { await h.close() }
+}
+
+async function addBranch({db,id,projects,ctx}) {
+  const {header} = await db.stat(id)
+  const events = await logOf(db,id)
+  const child = 'agent-123456', side = 'side-123456', grand = 'grand-123456'
+  const catalog = (childId,seq)=>({type:'subagent/catalog',seq,time:Date.now(),
+    data:{version:1,mode:'one-shot',childId,childCreatedAt:header.createdAt}})
+  const writer = await db.open(id,'write')
+  await writer.append([catalog(child,events.length)])
+  await writer.flush()
+  await writer.close()
+  for (const [key,parentSession,origin,depth] of [[child,id,'subagent',1],[grand,child,'subagent',2]]) {
+    const h = await db.create({...header,id:key,parentSession,origin,delegationDepth:depth,isSeeded:false})
+    const seed = structuredClone(events)
+    const user = seed.find(e=>e.type==='user/message')
+    user.data.content[0].text = id
+    user.data.source = {kind:'agent-message',form:'relay',senderSessionId:parentSession}
+    if (key===child) seed.push(catalog(grand,seed.length))
+    await h.append(seed)
+    await h.flush()
+    await h.close()
+  }
+  const source = await ctx.sessionData.open(id,{mode:'write'})
+  try {
+    const fork = await source.fork(side,{at:events.length-1,meta:{origin:'side',parentSession:id}})
+    await fork.flush()
+    await fork.close()
+    projects[0].attachSession(side)
+  } finally { await source.close() }
+  return {child,grand,side}
+}
+
+for (const compression of ['none','zstd']) test('nested groups move, restore and erase together '+compression,async t=>{
+  const f = await fixture(t,compression)
+  const {db,id,run,entry,projects,ctx} = f
+  const before = await entry()
+  const {child,grand,side} = await addBranch(f)
+  const original = await entry()
+  assert.equal(original.children,3)
+  assert.equal(original.childLive,false)
+  await assert.rejects(run({...before,action:'delete',confirm:id.slice(-6)}),/刷新/)
+  await run({action:'archive',id})
+  const moved = await run({...original,action:'move',project:'two'})
+  assert.equal(moved.warning,'')
+  const all = await db.list()
+  assert.equal(all.length,4)
+  assert.ok(all.every(x=>x.header.cwd===projects[1].path))
+  const agent = all.find(x=>x.header.delegationDepth===1).header
+  const nested = all.find(x=>x.header.delegationDepth===2).header
+  const fork = all.find(x=>x.header.origin==='side').header
+  assert.equal(agent.parentSession,moved.id)
+  assert.equal(nested.parentSession,agent.id)
+  assert.equal(fork.parentSession,moved.id)
+  assert.deepEqual(projects[0].sessionIds,[])
+  assert.deepEqual(projects[1].sessionIds.sort(),[moved.id,fork.id].sort())
+  assert.equal((await logOf(db,moved.id)).find(e=>e.type==='subagent/catalog').data.childId,agent.id)
+  const agentLog = await logOf(db,agent.id)
+  assert.equal(agentLog.find(e=>e.type==='subagent/catalog').data.childId,nested.id)
+  const message = agentLog.find(e=>e.type==='user/message').data
+  assert.equal(message.source.senderSessionId,moved.id)
+  assert.equal(message.content[0].text,id)
+  const data = await ctx.sessionData.open(fork.id,{mode:'write'})
+  try {
+    const restored = ctx.sessions.prepare(data,{mode:'restore'})
+    assert.equal(restored.inheritedEventCount,(await logOf(db,fork.id)).findIndex(e=>e.data.inherited===true))
+  } finally { await data.close() }
+  const [receipt] = await run({action:'trashList'})
+  assert.equal(receipt.children.length,3)
+  assert.equal(receipt.dest,moved.id)
+  await run({action:'recover',key:receipt.key})
+  assert.deepEqual(projects[0].sessionIds.sort(),[id,side].sort())
+  assert.equal((await db.stat(grand)).header.parentSession,child)
+  assert.equal((await entry()).archived,true)
+  assert.equal((await db.list()).length,8)
+  const movedRow = (await run({action:'list'})).rows.find(r=>r.id===moved.id)
+  await run({...movedRow,action:'delete',confirm:moved.id.slice(-6)})
+  assert.deepEqual((await db.list()).map(x=>x.header.id).sort(),[id,side,child,grand].sort())
+  assert.deepEqual(projects[1].sessionIds,[])
+})
+
+test('one occupied child, changed revision or unexpected file protects the whole tree',async t=>{
+  const f = await fixture(t)
+  const {ctx,db,run,id,entry} = f
+  const {grand} = await addBranch(f)
+  const item = await entry()
+  const data = await ctx.sessionData.open(grand,{mode:'write'})
+  const live = ctx.sessions.prepare(data,{mode:'restore'})
+  const leave = ctx.sessions.enter(live)
+  try {
+    assert.equal((await entry()).childLive,true)
+    await assert.rejects(run({...item,action:'move',project:'two'}),/占用子会话/)
+  } finally { leave(); await data.close() }
+  const writer = await db.open(grand,'write')
+  await assert.rejects(run({...item,action:'trash'}))
+  const log = await writer.read()
+  await writer.append([{type:'session/title',seq:log.events.length,time:Date.now(),data:{title:'改变',messageSeqs:[],source:{kind:'user'}}}])
+  await writer.flush()
+  await writer.close()
+  await assert.rejects(run({...item,action:'trash'}),/刷新/)
+  const current = await entry()
+  const path = (await db.stat(grand)).location.path
+  await writeFile(join(dirname(path),'keep.txt'),'keep')
+  await assert.rejects(run({...current,action:'delete',confirm:id.slice(-6)}),/额外文件/)
+  await access(path)
+  ctx.on('workspace/session-activity',async({sessionId},next)=>sessionId===grand?['running']:next())
+  await assert.rejects(run({...current,action:'trash'}),/子会话仍有活动任务/)
+  assert.equal((await db.list()).length,4)
+  assert.deepEqual(await run({action:'trashList'}),[])
+  const copy = await run({action:'copy',id,project:'two'})
+  assert.ok(copy.id)
+  assert.equal((await db.list()).length,8)
+})
+
+test('group recovery rolls back failed workspace attachment and can be retried',async t=>{
+  const f = await fixture(t)
+  const {side} = await addBranch(f)
+  const {db,run,projects,entry} = f
+  const {key} = await run({...await entry(),action:'trash'})
+  const old = projects[0].attachSession
+  projects[0].attachSession = function(id) { if (id===side) throw Error('fail side'); old.call(this,id) }
+  await assert.rejects(run({action:'recover',key}),/fail side/)
+  assert.deepEqual(projects[0].sessionIds,[])
+  assert.equal((await db.list()).length,0)
+  assert.equal((await run({action:'trashList'})).length,1)
+  projects[0].attachSession = old
+  await run({action:'recover',key})
+  assert.equal((await entry()).children,3)
+})
+
+test('a later directory collision rolls back earlier moves and preserves unrelated files',async t=>{
+  const dir = await mkdtemp(join(tmpdir(),'dsh-stage-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const [root,child,existing,staged] = ['root','child','existing','staged'].map(name=>join(dir,name))
+  for (const path of [root,child,existing]) await mkdir(path)
+  for (const path of [root,child,existing]) await writeFile(join(path,'keep'),path)
+  await assert.rejects(relocate([[child,staged],[root,existing]]),/同名/)
+  for (const path of [root,child,existing]) await access(join(path,'keep'))
+  await assert.rejects(access(staged))
+})
+
+test('an incomplete receipt cannot restore only the root',async t=>{
+  const f = await fixture(t)
+  const {grand} = await addBranch(f)
+  const {run,entry,projects,db} = f
+  const {key} = await run({...await entry(),action:'trash'})
+  const folder = join(dirname(projects[0].path),'trash',key)
+  await relocate([[join(folder,grand),join(folder,'missing')]])
+  await assert.rejects(run({action:'recover',key}))
+  assert.equal((await db.list()).length,0)
+  await access(join(folder,f.id))
+  assert.deepEqual(projects[0].sessionIds,[])
 })
