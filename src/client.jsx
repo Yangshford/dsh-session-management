@@ -1,5 +1,5 @@
 import css from './style.css'
-const id = 'dsh-session-management'
+import {name as id} from '../package.json'
 const paths = {
   check:'M4 12l5 5L20 6', trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15',
   manage:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',

@@ -1,6 +1,6 @@
 {
-  "name": "dsh-session-management",
-  "version": "0.2.0",
+  "name": "@yangyuchen/dsh-session-management",
+  "version": "1.0.1",
   "description": "DSH 会话管理 · 跨项目迁移、导入导出、重命名和永久删除",
   "type": "module",
   "main": "./lib/index.js",

@@ -1,10 +1,12 @@
-# dsh-session-management
+# @yangyuchen/dsh-session-management
 
 面向 DeepSeek Harness 桌面版与 Web 版的会话管理插件。以 **DSH 0.3.0-rc.2** 为开发和测试基线。支持本地会话导入导出、批量迁移、回收站、重命名、归档与永久删除。可以单独安装，无需项目工作区插件。
 
 ## 安装
 
-在 DSH 插件管理中添加 `https://github.com/Yangshford/dsh-session-management`。私有仓库需要本机 Git 有读取权限。也可以克隆到本地，在 DSH 插件管理中选择该目录。仓库已包含构建好的 `lib/client.js`，运行时无需安装开发依赖。
+在 DSH 插件管理中添加 `https://github.com/Yangshford/dsh-session-management`。也可以克隆到本地，在 DSH 插件管理中选择该目录。仓库已包含构建好的 `lib/client.js`，运行时无需安装开发依赖。
+
+从旧版 `dsh-session-management` 升级时，请先停用旧插件，再启用 `@yangyuchen/dsh-session-management`，避免同时注册两套菜单和接口。GitHub 地址保持不变。
 
 重启 DSH 后，点击会话标题栏的对话框图标，或从 **设置 → 会话管理** 打开。只允许已登录的 DSH 所有者使用管理接口。
 
