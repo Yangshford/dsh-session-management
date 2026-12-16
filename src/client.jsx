@@ -1,6 +1,7 @@
 import css from './style.css'
 const id = 'dsh-session-management'
 const paths = {
+  check:'M4 12l5 5L20 6', trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15',
   manage:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',
   close:'M6 6l12 12M6 18 18 6', back:'M19 12H5m7-7-7 7 7 7',
   folder:'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -14,7 +15,7 @@ const paths = {
   copy:'M9 9h11v12H9z M15 6V3H3v12h3', more:'M5 12h.2M12 12h.2M19 12h.2',
   restore:'M4 10a8 8 0 1 1 1 7 M4 4v6h6',
 }
-const labels = {import:'导入会话',move:'迁移到项目',rename:'重命名',copy:'复制到项目',export:'导出会话',delete:'永久删除',archive:'归档',restore:'取消归档'}
+const labels = {import:'导入会话',move:'迁移会话',trash:'移入回收站',trashList:'会话回收站',rename:'重命名',copy:'复制会话',export:'导出会话',delete:'永久删除',archive:'归档',restore:'取消归档'}
 const formats = {codex:'Codex',opencode:'OpenCode',qoder:'Qoder CLI',dsh:'DSH 文本包',markdown:'Markdown'}
 async function api(body) {
   const res = await fetch('/api/dsh-session-management',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Sessions':'1'},body:JSON.stringify(body)})
@@ -46,7 +47,37 @@ window.__ModuleLoader__.load({id,factory(require){
   function Button({name,hint=labels[name],children,...props}) {
     return <button type="button" aria-label={hint} title={hint} {...props}><Icon name={name}/>{children}</button>
   }
-  function Panel({close}) {
+  function Destinations({projects,group,preferred,exclude,value,change}) {
+    const [query,search] = useState('')
+    const groups = new Map()
+    for (const w of projects) {
+      if (exclude.has(w.id) || (group && group!==w.groupId)) continue
+      if (![w.group,w.title,w.path].join(' ').toLowerCase().includes(query.trim().toLowerCase())) continue
+      const key = w.groupId || ''
+      if (!groups.has(key)) groups.set(key,[])
+      groups.get(key).push(w)
+    }
+    const chosen = projects.find(w=>w.id===value)
+    return <div className="destinations">
+      <label className="search"><Icon name="search"/><input type="search" aria-label="搜索目标工作区"
+        placeholder="搜索项目、文件夹或路径" value={query} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}}
+        onChange={e=>{search(e.target.value);change('')}}/></label>
+      <div className="targets" role="group" aria-label="目标工作区">
+        {[...groups].sort(([a],[b])=>Number(b===preferred)-Number(a===preferred)).map(([key,items])=><div key={key}>
+          <div className="group">{items[0].group || '独立工作区'}</div>
+          {items.map(w=><button key={w.id} type="button" className="destination" title={w.path}
+            aria-pressed={w.id===value} onClick={()=>change(w.id)}>
+            <Icon name="folder"/><span><b>{w.title}</b>{w.primary && <em>主目录</em>}<small>{w.path}</small></span>
+            {w.id===value && <Icon name="check"/>}
+          </button>)}
+        </div>)}
+        {!groups.size && <p>{query?'没有匹配的工作区':'没有其他可用目录，请先在 DSH 添加工作区。'}</p>}
+      </div>
+      {chosen && <small className="chosen">目标目录 · {chosen.path}</small>}
+    </div>
+  }
+
+  function Panel({close,request}) {
     const dialog = useRef()
     const [data,setData] = useState({projects:[],rows:[]})
     const [busy,setBusy] = useState(false)
@@ -62,13 +93,19 @@ window.__ModuleLoader__.load({id,factory(require){
     const [format,setFormat] = useState('codex')
     const [preview,setPreview] = useState(null)
     const [choices,setChoices] = useState([])
+    const [selected,select] = useState(new Set())
+    const [batch,setBatch] = useState([])
+    const [group,setGroup] = useState('')
+    const [trash,setTrash] = useState([])
+    const [progress,setProgress] = useState('')
+    const [issues,setIssues] = useState([])
     const [drag,setDrag] = useState('')
     const pointer = useRef()
     const suppress = useRef(false)
     function start(e,r) {
       suppress.current=false
       if (busy || e.button!==0 || e.pointerType==='touch') return
-      pointer.current={r,x:e.clientX,y:e.clientY}
+      pointer.current={r,items:selected.has(r.id)?checked:[r],x:e.clientX,y:e.clientY}
       e.currentTarget.setPointerCapture(e.pointerId)
     }
     function track(e,finish=false) {
@@ -78,44 +115,95 @@ window.__ModuleLoader__.load({id,factory(require){
       if (!state.dragging && Math.hypot(e.clientX-state.x,e.clientY-state.y)<6) return
       state.dragging=true
       const key=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-dsm-target]')?.dataset.dsmTarget
-      const {r}=state
-      const valid=key && key!==r.project
+      const {r,items}=state
+      const nav=dialog.current.querySelector('nav')
+      const bounds=nav.getBoundingClientRect()
+      if (e.clientX>=bounds.left && e.clientX<=bounds.right) {
+        if (e.clientY<bounds.top+22) nav.scrollTop-=12
+        if (e.clientY>bounds.bottom-22) nav.scrollTop+=12
+      }
+      const valid=key && items.some(item=>item.project!==key)
       setDrag(!finish && valid?key:'')
       if (finish) {
         suppress.current=true
-        if (valid) choose(r.live||r.children?'copy':'move',r,key)
+        if (valid) choose('move',items.length===1?r:null,key,items)
       }
     }
     const [created,setCreated] = useState('')
     const input = useRef()
     const source = useRef()
-    const {rows,projects} = data
+    const {projects} = data
+    const [titles,setTitles] = useState({})
+    const rows = data.rows.map(r=>titles[r.id]?{...r,title:titles[r.id]}:r)
     const service = ()=>ctx.get('sessions')
-    const projectName = r=>projects.find(w=>w.id===r.project)?.title || r.cwd
+    const workspaces = new Map(projects.map(w=>[w.id,w]))
+    const projectName = r=>{
+      const w = workspaces.get(r.project)
+      return w ? [w.group,w.title].filter(Boolean).join(' / ') : r.cwd
+    }
     const unlocked = row && !row.live && !row.children
     async function perform(fn) {
       if (busy) return
-      setBusy(true);setError('');setNotice('');setCreated('')
-      try { await fn() } catch(e){ setError(e.message) } finally {setBusy(false)}
+      setBusy(true);setIssues([]);setError('');setNotice('');setCreated('')
+      try { await fn() } catch(e){ setError(e.message) } finally {setBusy(false);setProgress('')}
     }
-    async function reload() {
+    // The native sidebar only requests titles for visible conversations.
+    // Fetch missing projections in small groups without opening sessions.
+    useEffect(()=>{
+      const sessions = service()
+      if (page || !sessions?.refreshProjections) return
+      const missing = data.rows.filter(r=>!sessions.list.getSnapshot().byId[r.id]?.title)
+      let cancelled = false
+      async function loadTitles() {
+        for (let i=0; i<missing.length && !cancelled; i+=6) {
+          const group = missing.slice(i,i+6)
+          await Promise.allSettled(group.map(r=>sessions.refreshProjections(r.id)))
+          if (cancelled) return
+          const known = sessions.list.getSnapshot().byId
+          const extra = Object.fromEntries(group.map(r=>[r.id,known[r.id]?.title]).filter(([,title])=>title))
+          if (Object.keys(extra).length) setTitles(prev=>({...prev,...extra}))
+        }
+      }
+      loadTitles()
+      return ()=>{ cancelled=true }
+    },[data,page])
+    async function reload(focusId) {
       const result = await api({action:'list'})
       await service()?.refresh?.()
+      if (focusId) await service()?.refreshProjections?.(focusId)
       const known = service()?.list.getSnapshot().byId || {}
       for (const r of result.rows) {
         const s = known[r.id]
-        r.title = s?.title || s?.displayTitle || r.id
+        r.title = s?.title || (s?.blank?'新会话':r.id)
         r.time = s?.updatedAt || r.created
       }
       result.rows.sort((a,b)=>Number(b.pinned)-Number(a.pinned) || b.time-a.time)
+      result.projects.sort((a,b)=>(a.group||'￿').localeCompare(b.group||'￿','zh-CN') ||
+        (a.groupId||'').localeCompare(b.groupId||'') || Number(b.primary)-Number(a.primary))
+      select(new Set())
+      setTitles({})
       setData(result)
+      return result
     }
     useEffect(()=>{
       dialog.current.showModal()
-      perform(reload)
+      perform(async()=>{
+        if (request.action==='trashList') {
+          setPage('trashList')
+          setTrash(await api({action:'trashList'}))
+          return
+        }
+        const result = await reload(request.id)
+        if (!request.id) return
+        const item = result.rows.find(r=>r.id===request.id)
+        if (!item) throw Error('会话已变化，请刷新后重试')
+        choose(request.action,item,request.target)
+        setGroup(request.group || '')
+      })
       return ()=>dialog.current?.close()
     },[])
-    function choose(action='',r=null,to='') {
+    function choose(action='',r=null,to='',items=r?[r]:[]) {
+      setIssues([]);setBatch(items);setGroup('')
       setError('');setNotice('');setCreated('');setPage(action);setRow(r);setTitle(r?.title || '')
       setProject(to || (projects.some(w=>w.id===filter)&&action==='import'?filter:''))
       setConfirm('');setPreview(null);setChoices([]);source.current=null
@@ -136,41 +224,107 @@ window.__ModuleLoader__.load({id,factory(require){
       if (!ui) return setError('请从 DSH 项目列表打开会话')
       ui.openSession(key);close()
     }
+    async function transfer() {
+      const failures = [], warnings = []
+      let last
+      for (const [index,item] of eligible.entries()) {
+        setProgress('正在处理 '+(index+1)+' / '+eligible.length)
+        try {
+          last = await api({action:page,id:item.id,revision:item.revision,project,title:item.title})
+          if (last.warning) warnings.push(item.title+' · '+last.warning)
+        } catch(e) { failures.push(item.title+' · '+e.message) }
+      }
+      choose()
+      setIssues([...failures,...warnings])
+      const skipped = batch.length-eligible.length
+      setNotice(labels[page]+'成功 '+(eligible.length-failures.length)+' 条'+
+        (skipped?'，跳过 '+skipped+' 条':'')+(failures.length?'，失败 '+failures.length+' 条':''))
+      if (last?.id && batch.length===1 && !batch[0].archived) setCreated(last.id)
+      if (page!=='trash' && !failures.length) {setFilter(batch.every(r=>r.archived)?'archived':project);setSearch('')}
+      try {await reload()} catch {setError('操作已结束，请刷新会话列表')}
+    }
+    function recover(key) {
+      perform(async()=>{
+        await api({action:'recover',key})
+        setTrash(await api({action:'trashList'}))
+        await reload()
+        setNotice('已恢复到原工作区')
+      })
+    }
     function submit() {
       perform(async()=>{
+        if (transferring) return transfer()
         const out = await api({action:page,id:row?.id,revision:row?.revision,project,title,confirm,format,...source.current})
         if (page==='export') {save(out);setNotice('已请求下载 '+out.name);return}
-        const next = page==='import'||page==='move'||page==='copy'
         choose()
-        if(next){setFilter(row?.archived?'archived':project);setSearch('')}
+        if(page==='import'){setFilter(project);setSearch('')}
         setNotice(out.warning || labels[page]+'成功')
         if(out.id && !row?.archived) setCreated(out.id)
         try {await reload()} catch {setError('操作已完成，请刷新会话列表')}
       })
     }
     const visible = rows.filter(r=>(filter==='archived'?r.archived:!r.archived && (filter==='all'||r.project===filter))
-      && (r.title+' '+r.cwd+' '+r.id).toLowerCase().includes(search.trim().toLowerCase()))
-    const nav = (key,name,icon,count)=><button key={key} title={projects.find(w=>w.id===key)?.path} className={drag===key?'over':filter===key?'active':''} onClick={()=>setFilter(key)}
+      && (r.title+' '+projectName(r)+' '+r.cwd+' '+r.id).toLowerCase().includes(search.trim().toLowerCase()))
+    const checked = visible.filter(r=>selected.has(r.id))
+    const transferring = ['move','copy','trash'].includes(page)
+    const movable = batch.filter(r=>!r.live && !r.children)
+    const eligible = page==='copy'?batch:movable.filter(r=>page!=='move'||!project||r.project!==project)
+    const eligibleIds = new Set(eligible.map(item=>item.id))
+    const exclude = new Set(page==='move' && movable.length && movable.every(r=>r.project===movable[0].project)
+      ? [movable[0].project] : [])
+    function toggle(r) {
+      const next = new Set(selected)
+      if (next.has(r.id)) next.delete(r.id)
+      else next.add(r.id)
+      select(next)
+    }
+    const nav = (key,name,icon,count)=><button key={key} title={projects.find(w=>w.id===key)?.path} className={drag===key?'over':filter===key?'active':''} onClick={()=>{setFilter(key);select(new Set())}}
       data-dsm-target={icon==='folder'?key:undefined}><Icon name={icon}/><span>{name}</span><small>{count}</small></button>
     const target = projects.find(w=>w.id===project)
     const needsProject = ['move','copy','import'].includes(page)
     const needsTitle = page==='rename'||page==='import'
     const disabled = busy || (needsProject && !target) || (needsTitle && !title.trim()) ||
-      (page==='delete' && (!unlocked || confirm!==row.id.slice(-6))) || (page==='move' && !unlocked)
-    return <dialog ref={dialog} className="dsm" aria-label="会话管理" onCancel={e=>{e.preventDefault();if(!busy)page?choose():close()}}>
-      <header>{page && <Button name="back" hint="返回" disabled={busy} onClick={()=>choose()}/>}
+      (page==='delete' && (!unlocked || confirm!==row.id.slice(-6))) || (transferring && !eligible.length)
+    function back() {
+      if (page==='trashList' || (request.id && page)) close()
+      else if (page) choose()
+      else close()
+    }
+    return <dialog ref={dialog} className={transferring?"dsm transfer":"dsm"} aria-label="会话管理" onCancel={e=>{e.preventDefault();if(!busy)back()}}>
+      <header>{page && page!=='trashList' && !request.id && <Button name="back" hint="返回" disabled={busy} onClick={()=>choose()}/>}
         <strong>{labels[page] || (page?'会话操作':'会话管理')}</strong>
         {!page && <><Button name="refresh" hint="刷新" disabled={busy} onClick={()=>perform(reload)}/><Button name="import" className="primary" disabled={busy} onClick={()=>choose('import')}>导入会话</Button></>}
         <Button name="close" hint="关闭" disabled={busy} onClick={close}/>
       </header>
-      {(error||notice||busy) && <div role="status" className={error?'status danger':'status'}>{error || (busy?'正在处理…':notice)}{created && <button onClick={()=>open(created)}>继续对话 →</button>}</div>}
-      {!page ? <div className="body">
+      {(error||notice||busy) && <div role="status" className={error?'status danger':'status'}>{error || (busy?(progress||'正在处理…'):notice)}{created && <button onClick={()=>open(created)}>继续对话 →</button>}</div>}
+      {!!issues.length && <div className="issues" role="alert">{issues.map((message,i)=><div key={i}>{message}</div>)}</div>}
+      {page==='trashList' ? <div className="bin">
+        <p>恢复到原工作区。迁移时创建的目标副本会保留。</p>
+        {!busy && !trash.length && !error && <p className="empty">回收站为空</p>}
+        {trash.map(item=><div className="row" key={item.key}>
+          <div className="entry"><span>{item.title}</span><small title={item.cwd}>{date(item.time)} · {item.cwd}</small></div>
+          <Button name="restore" hint="恢复会话" disabled={busy} onClick={()=>recover(item.key)}>恢复</Button>
+        </div>)}
+      </div> : !page ? <div className="body">
         <nav>{nav('all','全部会话','manage',rows.filter(r=>!r.archived).length)}
           {nav('archived','已归档','archive',rows.filter(r=>r.archived).length)}
-          <p>项目</p>{projects.map(w=>nav(w.id,w.title,'folder',rows.filter(r=>!r.archived&&r.project===w.id).length))}
+          {projects.map((w,i)=><React.Fragment key={w.id}>
+            {(!i || w.groupId!==projects[i-1].groupId) && <p>{w.group || '独立工作区'}</p>}
+            {nav(w.id,w.title,'folder',rows.filter(r=>!r.archived&&r.project===w.id).length)}
+          </React.Fragment>)}
         </nav>
-        <section><label className="search"><Icon name="search"/><input type="search" placeholder="搜索会话或项目路径" value={search} onChange={e=>setSearch(e.target.value)}/></label>
-          <div className="list">{visible.map(r=><div className="row" key={r.id}>
+        <section><label className="search"><Icon name="search"/><input type="search" placeholder="搜索会话或项目路径" value={search} onChange={e=>{setSearch(e.target.value);select(new Set())}}/></label>
+          {!!visible.length && <div className="batch">
+            <label><input type="checkbox" disabled={busy} checked={checked.length===visible.length}
+              onChange={e=>select(new Set(e.target.checked?visible.map(r=>r.id):[]))}/>全选</label>
+            <small>{checked.length?'已选 '+checked.length+' 条':'共 '+visible.length+' 条'}</small>
+            {!!checked.length && <>
+              <Button name="move" hint="批量迁移" disabled={busy} onClick={()=>choose('move',null,'',checked)}>迁移</Button>
+              <Button name="trash" hint="批量删除" className="danger" disabled={busy} onClick={()=>choose('trash',null,'',checked)}>删除</Button>
+            </>}
+          </div>}
+          <div className="list">{visible.map(r=><div className="row" data-checked={selected.has(r.id)} key={r.id}>
+            <input type="checkbox" aria-label={'选择 '+r.title} disabled={busy} checked={selected.has(r.id)} onChange={()=>toggle(r)}/>
             <button className="entry" disabled={busy} onPointerDown={e=>start(e,r)} onPointerMove={e=>track(e)} onPointerUp={e=>track(e,true)}
               onPointerCancel={()=>{pointer.current=null;setDrag('')}} onClick={e=>{if(!e.detail||!suppress.current)r.archived?choose('actions',r):open(r.id)}} title={r.title+'\n'+r.cwd}>
               <span>{r.title}</span><small>{r.pinned?'置顶 · ':''}{projectName(r)} · {date(r.time)}{r.live?' · 已打开':''}</small>
@@ -179,11 +333,14 @@ window.__ModuleLoader__.load({id,factory(require){
             <Button name="more" hint="更多操作" disabled={busy} onClick={()=>choose('actions',r)}/>
           </div>)}
           {!visible.length&&!busy&&<p className="empty">{search?'没有匹配的会话':'暂无会话'}</p>}</div>
-          <footer>拖到左侧项目以迁移 · 已打开或含子会话的记录可复制</footer>
+          <footer>拖到左侧文件夹以迁移 · 已打开或含子会话的记录可复制</footer>
         </section>
       </div>:<form onSubmit={e=>{e.preventDefault();if(!disabled && page!=='actions')submit()}}>
+        {transferring && !row && <details className="summary"><summary>已选择 {batch.length} 条会话 · 将处理 {eligible.length} 条</summary>
+          {batch.map(r=><small key={r.id}>{r.title} · {projectName(r)}{!eligibleIds.has(r.id)?' · 跳过':''}</small>)}
+        </details>}
         {row && <div className="summary"><b>{row.title}</b><small>{row.cwd}</small></div>}
-        {page==='actions' && <div className="options">{['rename','move','copy','export',row.archived?'restore':'archive','delete'].map(k=><Button key={k} name={k} className={k==='delete'?'danger':''} onClick={()=>choose(k,row)}>{labels[k]}</Button>)}</div>}
+        {page==='actions' && <div className="options">{['rename','move','copy','export',row.archived?'restore':'archive','trash','delete'].map(k=><Button key={k} name={k} className={k==='delete'?'danger':''} onClick={()=>choose(k,row)}>{labels[k]}</Button>)}</div>}
         {page==='import' && !preview && <>
           <button className="drop" type="button" disabled={busy} onClick={()=>input.current.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(e.dataTransfer.files[0])inspect(e.dataTransfer.files[0])}}>
             <Icon name="import" size={24}/>选择或拖入会话文件<small>JSON / JSONL · 最大 32 MiB</small>
@@ -199,36 +356,54 @@ window.__ModuleLoader__.load({id,factory(require){
         </>}
         {preview && <div className="summary">{preview.format} · {preview.count} 条文本消息<small>{preview.first}</small></div>}
         {needsTitle && (page!=='import'||preview) && <label>会话名称<input required maxLength={120} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
-        {needsProject && (page!=='import'||preview) && <label>目标项目<select value={project} onChange={e=>setProject(e.target.value)}><option value="">选择项目</option>{projects.filter(w=>page!=='move'||w.path!==row.cwd).map(w=><option key={w.id} value={w.id}>{w.title} · {w.path}</option>)}</select>
-          {!projects.length && <small>请先在 DSH 侧栏添加项目。</small>}</label>}
+        {needsProject && (page!=='import'||preview) && (page!=='move'||!!movable.length) &&
+          <Destinations key={page} projects={projects} group={group} preferred={workspaces.get(batch[0]?.project)?.groupId} exclude={exclude} value={project} change={setProject}/>}
         {page==='export' && <><label>导出格式<select value={format} onChange={e=>setFormat(e.target.value)}>{Object.keys(formats).map(k=><option key={k} value={k}>{formats[k]}</option>)}</select></label>
           <p>{{codex:'将文件放入 CODEX_HOME/sessions/年/月/日，使用 codex resume 和文件名中的 UUID 续聊。',qoder:'将 JSONL 放入 ~/.qoder/projects/ 对应项目目录，使用文件名中的 ID 恢复。',opencode:'在目标项目中执行 opencode import 文件路径。',dsh:'可用本插件重新导入。',markdown:'适合阅读和分享。'}[format]}</p></>}
         {(page==='export'||preview)&&<p>只转换用户与助手的文本。工具、推理、附件及环境指令不会转移。请留意正文中的敏感信息。</p>}
-        {page==='move' && <p>目标会话将使用新项目的工作目录和新 ID。校验通过后移除原会话。项目文件和历史消息中的路径保持原样。</p>}
-        {page==='copy' && <p>保留原会话，在目标目录建立独立副本。{!unlocked && '如需迁移已打开的会话，请重启 DSH 后从其他会话进入管理。'}</p>}
+        {page==='move' && !!movable.length && <p>迁移使用新 ID。核对副本后，原记录移入回收站，项目文件保持原位。</p>}
+        {page==='trash' && <p>删除的会话可从「设置 → 会话管理 → 会话回收站」恢复，磁盘上的项目文件会保留。</p>}
+        {['move','trash'].includes(page) && eligible.length<batch.length && <p className="danger">
+          {row ? (row.children?'此会话包含子会话，只能复制。':'DSH 仍占用此会话，请重启后从其他会话进入管理。') :
+            '跳过 '+(batch.length-eligible.length)+' 条已打开、含子会话或已在目标目录的记录。'}
+          {page==='move' && movable.length<batch.length && <button type="button" disabled={busy}
+            onClick={()=>choose('copy',row,project,batch)}>改为复制</button>}
+        </p>}
+        {page==='copy' && <p>保留原会话，在目标目录建立独立副本。</p>}
         {page==='archive' && <p>会话移至「已归档」，可以随时恢复。</p>}
         {page==='restore' && <p>会话将重新出现在项目列表中。</p>}
-        {['delete','move'].includes(page)&&!unlocked&&<p className="danger">{row.children?'含有子会话，当前仅允许复制。':'此会话仍由 DSH 持有，请重启后从其他会话进入管理。'}</p>}
+        {page==='delete'&&!unlocked&&<p className="danger">{row.children?'含有子会话，当前仅允许复制。':'此会话仍由 DSH 持有，请重启后从其他会话进入管理。'}</p>}
         {page==='delete'&&unlocked&&<label><p className="danger">永久删除该会话的本地日志，无法撤销。项目文件、外部源会话及独立附件不受影响。</p>
           输入会话 ID 的末 6 位「{row.id.slice(-6)}」确认<input autoComplete="off" value={confirm} onChange={e=>setConfirm(e.target.value)}/></label>}
-        {page!=='actions'&&(page!=='import'||preview)&&<div className="bottom"><button type="button" disabled={busy} onClick={()=>choose()}>取消</button><button type="submit" disabled={disabled} className={page==='delete'?'remove':'primary'}>{labels[page]}</button></div>}
+        {page!=='actions'&&(page!=='import'||preview)&&<div className="bottom"><button type="button" disabled={busy} onClick={back}>取消</button><button type="submit" disabled={disabled} className={['delete','trash'].includes(page)?'remove':'primary'}>{labels[page]}{batch.length>1?' · '+eligible.length:''}</button></div>}
       </form>}
     </dialog>
   }
   function Overlay(){
-    const [shown,setShown] = useState(false)
-    useEffect(()=>{launch=()=>setShown(true);return ()=>{launch=null}},[])
-    return <><style>{css}</style>{shown&&<Panel close={()=>setShown(false)}/>}</>
+    const [request,setRequest] = useState(null)
+    useEffect(()=>{launch=(value={})=>setRequest(value);return ()=>{launch=null}},[])
+    return <><style>{css}</style>{request&&<Panel request={request} close={()=>setRequest(null)}/>}</>
   }
   const Launcher = ()=> <Button name="manage" hint="会话管理" className="dsm-launch" onClick={()=>launch?.()}/>
-  const Settings = ()=> <button className="dsm-launch" onClick={()=>launch?.()}><Icon name="manage"/>打开会话管理</button>
+  const Settings = ()=> <div className="dsm-settings"><h2>会话管理</h2>
+    <button className="dsm-launch" onClick={()=>launch?.()}><Icon name="manage"/>打开会话管理</button>
+    <button className="dsm-launch" onClick={()=>launch?.({action:'trashList'})}><Icon name="trash"/>会话回收站</button>
+  </div>
   return {inject:['slots'],apply(context){
     ctx=context
+    ctx.provide('sessionManagement',{open:request=>launch?.(request)})
+    ctx.inject(['contextMenus'], scope=>scope.effect(()=>scope.contextMenus.register({
+      id:'dsm.transfer', target:'session', order:400,
+      resolve:({sessionId})=>[['copy','复制到工作区…'],['move','迁移到工作区…'],['trash','移入回收站…']].map(([action,label],i)=>({
+        id:'dsm.'+action,label,separatorBefore:i===0,danger:action==='trash',
+        run:()=>launch?.({action,id:sessionId}),
+      })),
+    })))
     function register(name,component,extra={}) {
       ctx.slots.inject(name,()=>ctx.slots.register({name,id,registrant:id,order:30,...extra},component))
     }
     register('shell.overlay',Overlay)
     register('conversation.session.header.utilities',Launcher)
-    register('settings.section',Settings,{label:'会话管理'})
+    register('settings.section',Settings,{label:()=> '会话管理'})
   }}
 }})

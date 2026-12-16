@@ -93,3 +93,51 @@ test('busy, failed attachment and unexpected files protect the original',async t
   await assert.rejects(run({...item,action:'delete',confirm:id.slice(-6)}),/额外文件/)
   await access(path)
 })
+
+test('same project folders stay distinct, migration is recoverable and preserves the destination',async t=>{
+  const {ctx,projects,run,id,entry,db} = await fixture(t)
+  assert.equal((await run({action:'list'})).projects[0].group,undefined)
+  ctx.provide('projectWorkspace',{resolve:()=>({id:'atlas',name:'Atlas',primary:'one'})})
+  const result = await run({action:'list'})
+  assert.deepEqual(result.projects.map(w=>[w.group,w.primary]),[['Atlas',true],['Atlas',false]])
+  const original = await entry()
+  await assert.rejects(run({...original,action:'move',project:'one'}),/已在此工作区/)
+  const moved = await run({...original,action:'move',project:'two'})
+  const [item] = await run({action:'trashList'})
+  assert.equal(item.dest,moved.id)
+  assert.equal(item.id,id)
+  assert.match(item.key,/^project-/)
+  await run({action:'recover',key:item.key})
+  assert.equal((await db.stat(id)).header.cwd,projects[0].path)
+  assert.equal((await db.stat(moved.id)).header.cwd,projects[1].path)
+  assert.deepEqual(await run({action:'trashList'}),[])
+  await assert.rejects(run({action:'recover',key:item.key}))
+})
+
+test('trash is revision checked, reversible and refuses an unrelated restore location',async t=>{
+  const {projects,run,id,entry,db} = await fixture(t,'none')
+  const original = await entry()
+  await assert.rejects(run({...original,action:'trash',revision:'stale'}),/刷新/)
+  await run({action:'archive',id})
+  const {key} = await run({...original,action:'trash'})
+  assert.equal(await db.stat(id),undefined)
+  const old = projects[0].path
+  projects[0].path = projects[1].path
+  await assert.rejects(run({action:'recover',key}),/原工作区/)
+  await assert.rejects(run({action:'recover',key:'../other'}),/无效/)
+  projects[0].path = old
+  await run({action:'recover',key})
+  assert.equal((await entry()).archived,true)
+})
+
+test('activity blocks recycling and moving without affecting copies',async t=>{
+  const {ctx,run,id,entry,db} = await fixture(t)
+  const item = await entry()
+  ctx.on('workspace/session-activity',async()=>['running'])
+  for (const action of ['move','trash']) {
+    await assert.rejects(run({...item,action,project:'two'}),/活动任务/)
+  }
+  await run({action:'copy',id,project:'two'})
+  assert.equal((await db.list()).length,2)
+  assert.ok(await db.stat(id))
+})

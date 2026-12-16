@@ -21,10 +21,10 @@
 .dsm header,.dsm .bottom,.dsm .options,.dsm .body,.dsm .search,.dsm .row,.dsm .status{display:flex;align-items:center;gap:8px}
 .dsm header{padding:14px 18px 14px 22px;border-bottom:1px solid var(--line)}
 .dsm strong{flex:1;font-weight:600;font-size:16px}
-.dsm .primary,.dsm .remove{background:var(--accent);color:white;padding:7px 14px;font-weight:500}
-.dsm .remove{background:var(--red)}
-.dsm button.primary:hover:not(:disabled),.dsm button.remove:hover:not(:disabled){background:var(--accent);filter:brightness(.93)}
-.dsm button.remove:hover:not(:disabled){background:var(--red)}
+.dsm .primary,.dsm .remove{background:light-dark(#3859d8,#88b1ff);color:light-dark(white,#101c34);padding:7px 14px;font-weight:500}
+.dsm .remove{background:light-dark(#b83232,#ffa3a3);color:light-dark(white,#390e0e)}
+.dsm button.primary:hover:not(:disabled){background:light-dark(#294aca,#a4c3ff)}
+.dsm button.remove:hover:not(:disabled){background:light-dark(#a62727,#ffb8b8)}
 .dsm .body{flex:1;align-items:stretch;min-height:0;gap:0}
 .dsm nav{background:var(--dsw-specific-sidebar-fill,light-dark(#f8f9fb,#1e1f21));width:27%;padding:14px 10px;overflow:auto;border-right:1px solid var(--line)}
 .dsm nav button{display:flex;width:100%;padding:9px 11px;gap:9px;text-align:left;margin-bottom:3px}
@@ -33,7 +33,7 @@
 .dsm nav .over{outline:1px dashed var(--accent)}
 .dsm nav p{font-size:12px;margin:21px 10px 7px}
 .dsm section{min-width:0;flex:1;display:flex;flex-direction:column;padding:16px 14px 0}
-.dsm .search,.dsm input:not([hidden]),.dsm select{color:inherit;background:transparent;padding:9px 12px;border:1px solid var(--line);border-radius:10px;width:100%;font:inherit}
+.dsm .search,.dsm input:not([hidden],[type=checkbox]),.dsm select{color:inherit;background:transparent;padding:9px 12px;border:1px solid var(--line);border-radius:10px;width:100%;font:inherit}
 .dsm select option{background:var(--dsw-alias-bg-layer-3,Canvas);color:var(--ink)}
 .dsm .search{color:var(--muted);padding:8px 11px;margin-bottom:10px}
 .dsm .search input:not([hidden]){padding:0;border:0;outline:0;color:var(--ink)}
@@ -59,7 +59,7 @@
 .dsm .drop{width:100%;padding:32px 12px;color:var(--accent);border:1px dashed var(--line);background:color-mix(in srgb,var(--accent) 4%,transparent)}
 .dsm .status{font-size:13px;padding:9px 20px;overflow-wrap:anywhere;background:var(--hover)}
 .dsm .status button{color:var(--accent)}
-.dsm .danger{color:var(--red)}
+.dsm .danger{color:light-dark(#b83232,#ff9f9f)}
 .dsm .empty{text-align:center;margin-top:20%}
 @media(max-width:650px){
   .dsm .body{flex-direction:column}
@@ -70,3 +70,46 @@
   .dsm header{padding:11px;gap:3px}
   .dsm .options button{flex-basis:42%}
 }
+
+.dsm-settings{max-width:720px;margin:auto;padding:20px}
+.dsm-settings h2{font-size:20px}
+.dsm-settings .dsm-launch{border:1px solid var(--line);margin:6px 12px 6px 0;padding:9px 14px}
+.dsm .batch,.dsm .batch label{display:flex;align-items:center;gap:6px;font-size:13px}
+.dsm .batch{min-height:38px;margin:0 0 5px;border-bottom:1px solid var(--line)}
+.dsm .batch small{flex:1}
+.dsm .batch label{cursor:pointer}
+.dsm input[type=checkbox]{appearance:auto;flex:none;width:15px;height:15px;margin:0 2px 0 9px;accent-color:var(--accent);cursor:pointer}
+.dsm .row[data-checked=true],.dsm .destination[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.dsm .issues{flex:none;overflow:auto;max-height:95px;font-size:12px;padding:8px 20px;color:var(--red);overflow-wrap:anywhere}
+.dsm .bin{overflow:auto;padding:6px 22px 20px}
+.dsm .bin .row+.row{border-top:1px solid var(--line)}
+.dsm .bin button,.dsm .danger button{color:var(--accent)}
+.dsm form{padding:18px 22px 0;flex:1}
+.dsm form .summary{padding:10px 14px;gap:3px;margin-bottom:12px}
+.dsm details.summary{display:block;max-height:110px;overflow:auto}
+.dsm summary{cursor:pointer}
+.dsm details small{display:block}
+.dsm .destinations .search{flex-direction:row;margin:0;border:0;border-radius:0;border-bottom:1px solid var(--line)}
+.dsm .destinations{overflow:hidden;border:1px solid var(--line);border-radius:12px}
+.dsm .targets{max-height:clamp(124px,24vh,210px);padding:4px 6px;overflow:auto;scrollbar-width:thin}
+.dsm .group,.dsm .targets p{padding:5px 9px;font-size:12px;color:var(--muted)}
+.dsm .destination{width:100%;text-align:left;gap:12px;padding:7px 11px;font-size:13px}
+.dsm .destination b{font-weight:550}
+.dsm .destination em{font-size:11px;font-style:normal;color:var(--muted);margin-left:8px}
+.dsm .destination span{flex:1;min-width:0;overflow-wrap:anywhere}
+.dsm .destination small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;direction:rtl;text-align:left;unicode-bidi:plaintext}
+.dsm .destination[aria-pressed=true],.dsm .chosen{color:var(--accent)}
+.dsm .chosen{display:block;border-top:1px solid var(--line);padding:8px 14px;overflow-wrap:anywhere}
+.dsm .bottom{position:sticky;bottom:0;background:var(--dsw-alias-bg-layer-3,light-dark(white,#212224));margin-top:10px;padding:12px 0;border-top:1px solid var(--line)}
+.dsm .status,.dsm header,.dsm .batch{flex:none}
+.dsm nav p{overflow-wrap:anywhere}
+@media(max-width:650px){
+  .dsm .batch button{gap:3px;padding:5px}
+  .dsm form{padding:12px 14px 0}
+  .dsm .batch{gap:3px}
+}
+
+.dsm.transfer{width:min(570px,94vw);height:fit-content;max-height:90dvh}
+.dsm.transfer form{flex:0 1 auto}
+.dsm .targets .group{font-weight:600}
+.dsm .row .entry{user-select:none}
