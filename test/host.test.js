@@ -299,3 +299,43 @@ test('an incomplete receipt cannot restore only the root',async t=>{
   await access(join(folder,f.id))
   assert.deepEqual(projects[0].sessionIds,[])
 })
+
+for (const compression of ['none','zstd']) test('delivery markers follow the local log, preserving inherited history '+compression,async t=>{
+  const f = await fixture(t,compression)
+  const {db,run,id,ctx,projects,entry} = f
+  async function mark(key) {
+    const h = await db.open(key,'write')
+    try {
+      const seq = (await h.read()).events.length
+      await h.append([{type:'session-log-deepseek/delivery-accepted',seq,time:Date.now(),
+        data:{sessionId:key,throughSeq:seq-1,sessionFormatVersion:h.header.version}}])
+      await h.flush()
+    } finally { await h.close() }
+  }
+  await mark(id)
+  const parent = await ctx.sessionData.open(id,{mode:'write'})
+  try {
+    const side = await parent.fork('side-delivery',{at:parent.seq-1,meta:{origin:'side',parentSession:id}})
+    await side.flush()
+    await side.close()
+  } finally { await parent.close() }
+  projects[0].attachSession('side-delivery')
+  await mark('side-delivery')
+  const markers = async key=>(await logOf(db,key)).filter(e=>e.type==='session-log-deepseek/delivery-accepted').map(e=>e.data.sessionId)
+  for (const action of ['copy','move']) {
+    const result = await run({...await entry(),action,project:'two'})
+    const child = (await db.list()).find(x=>x.header.parentSession===result.id)
+    assert.deepEqual(await markers(result.id),[result.id])
+    assert.deepEqual(await markers(child.header.id),[id,child.header.id])
+    if (action==='move') await run({action:'recover',key:result.key})
+    assert.deepEqual(await markers('side-delivery'),[id,'side-delivery'])
+  }
+})
+
+test('context menu returns workspaces and current owner without session contents',async t=>{
+  const {run,id,projects} = await fixture(t)
+  const result = await run({action:'destinations',id})
+  assert.equal(result.project,projects[0].id)
+  assert.deepEqual(result.projects.map(w=>w.id),projects.map(w=>w.id))
+  assert.ok(!('rows' in result))
+})

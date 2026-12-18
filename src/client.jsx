@@ -17,8 +17,8 @@ const paths = {
 }
 const labels = {import:'导入会话',move:'迁移会话',trash:'移入回收站',trashList:'会话回收站',rename:'重命名',copy:'复制会话',export:'导出会话',delete:'永久删除',archive:'归档',restore:'取消归档'}
 const formats = {codex:'Codex',opencode:'OpenCode',qoder:'Qoder CLI',dsh:'DSH 文本包',markdown:'Markdown'}
-async function api(body) {
-  const res = await fetch('/api/dsh-session-management',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Sessions':'1'},body:JSON.stringify(body)})
+async function api(body,signal) {
+  const res = await fetch('/api/dsh-session-management',{signal,method:'POST',headers:{'Content-Type':'application/json','X-DSH-Sessions':'1'},body:JSON.stringify(body)})
   const json = await res.json().catch(()=>({error:'请确认 DSH 服务已启动且登录有效'}))
   if (!res.ok || json.error) throw Error(json.error || '请求失败')
   return json
@@ -105,7 +105,7 @@ window.__ModuleLoader__.load({id,factory(require){
     function start(e,r) {
       suppress.current=false
       if (busy || e.button!==0 || e.pointerType==='touch') return
-      pointer.current={r,items:selected.has(r.id)?checked:[r],x:e.clientX,y:e.clientY}
+      pointer.current={items:selected.has(r.id)?checked:[r],x:e.clientX,y:e.clientY}
       e.currentTarget.setPointerCapture(e.pointerId)
     }
     function track(e,finish=false) {
@@ -115,7 +115,7 @@ window.__ModuleLoader__.load({id,factory(require){
       if (!state.dragging && Math.hypot(e.clientX-state.x,e.clientY-state.y)<6) return
       state.dragging=true
       const key=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-dsm-target]')?.dataset.dsmTarget
-      const {r,items}=state
+      const {items}=state
       const nav=dialog.current.querySelector('nav')
       const bounds=nav.getBoundingClientRect()
       if (e.clientX>=bounds.left && e.clientX<=bounds.right) {
@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({id,factory(require){
       setDrag(!finish && valid?key:'')
       if (finish) {
         suppress.current=true
-        if (valid) choose('move',items.length===1?r:null,key,items)
+        if (valid) perform(()=>transfer('move',key,items))
       }
     }
     const [created,setCreated] = useState('')
@@ -224,23 +224,25 @@ window.__ModuleLoader__.load({id,factory(require){
       if (!ui) return setError('请从 DSH 项目列表打开会话')
       ui.openSession(key);close()
     }
-    async function transfer() {
+    async function transfer(action=page,destination=project,items=batch) {
+      const ready = eligibleFor(action,destination,items)
+      if (!ready.length) throw Error('已打开的会话或子会话暂时无法迁移')
       const failures = [], warnings = []
       let last
-      for (const [index,item] of eligible.entries()) {
-        setProgress('正在处理 '+(index+1)+' / '+eligible.length)
+      for (const [index,item] of ready.entries()) {
+        setProgress('正在处理 '+(index+1)+' / '+ready.length)
         try {
-          last = await api({action:page,id:item.id,revision:item.revision,tree:item.tree,project,title:item.title})
+          last = await api({action,id:item.id,revision:item.revision,tree:item.tree,project:destination,title:item.title})
           if (last.warning) warnings.push(item.title+' · '+last.warning)
         } catch(e) { failures.push(item.title+' · '+e.message) }
       }
       choose()
       setIssues([...failures,...warnings])
-      const skipped = batch.length-eligible.length
-      setNotice(labels[page]+'成功 '+(eligible.length-failures.length)+' 条'+
+      const skipped = items.length-ready.length
+      setNotice(labels[action]+'成功 '+(ready.length-failures.length)+' 条'+
         (skipped?'，跳过 '+skipped+' 条':'')+(failures.length?'，失败 '+failures.length+' 条':''))
-      if (last?.id && batch.length===1 && !batch[0].archived) setCreated(last.id)
-      if (page!=='trash' && !failures.length) {setFilter(batch.every(r=>r.archived)?'archived':project);setSearch('')}
+      if (last?.id && items.length===1 && !items[0].archived) setCreated(last.id)
+      if (action!=='trash' && !failures.length) {setFilter(items.every(r=>r.archived)?'archived':destination);setSearch('')}
       try {await reload()} catch {setError('操作已结束，请刷新会话列表')}
     }
     function recover(key) {
@@ -268,7 +270,11 @@ window.__ModuleLoader__.load({id,factory(require){
     const checked = visible.filter(r=>selected.has(r.id))
     const transferring = ['move','copy','trash'].includes(page)
     const movable = batch.filter(r=>!r.live && !r.childLive)
-    const eligible = page==='copy'?batch:movable.filter(r=>page!=='move'||!project||r.project!==project)
+    function eligibleFor(action,target,items) {
+      return action==='copy'?items:items.filter(r=>!r.live && !r.childLive &&
+        (action!=='move'||!target||r.project!==target))
+    }
+    const eligible = eligibleFor(page,project,batch)
     const descendants = (page==='delete'?[row]:eligible).reduce((count,r)=>count+(r?.children || 0),0)
     const occupied = row?.childLive?'子会话仍由 DSH 占用，暂时无法整组操作。':'DSH 仍占用此会话，请重启后从其他会话进入管理。'
     const eligibleIds = new Set(eligible.map(item=>item.id))
@@ -383,25 +389,111 @@ window.__ModuleLoader__.load({id,factory(require){
       </form>}
     </dialog>
   }
+  // Sidebar commands bypass the batch manager. The server still requires the
+  // revision and tree fingerprint and owns all lock and activity checks.
+  const pending = new Set()
+  async function direct({action,id,target,from,title,key},notify) {
+    const token = key || id
+    if (pending.has(token)) return
+    pending.add(token)
+    const verb = {move:'迁移',copy:'复制',trash:'移入回收站',recover:'恢复'}[action]
+    const timer = setTimeout(()=>notify({text:'正在'+verb+'…',pending:true}),350)
+    try {
+      let out, text
+      if (action==='recover') {
+        out = await api({action,key})
+        text = '已恢复到原工作区'
+      } else {
+        const {rows,projects} = await api({action:'list'})
+        const item = rows.find(r=>r.id===id)
+        if (!item || (from && from!==item.project)) throw Error('会话归属已变化，请刷新后重试')
+        const dest = projects.find(p=>p.id===target)
+        if (action!=='trash' && !dest) throw Error('目标工作区已不可用')
+        if (action==='move' && item.project===target) throw Error('会话已在此工作区')
+        out = await api({action,id,project:target,title,revision:item.revision,tree:item.tree})
+        text = action==='trash'?'已移入回收站':(action==='move'?'已迁移到「':'已复制到「')+dest.title+'」'
+        if (item.children) text += ' · 含 '+item.children+' 条子会话'
+      }
+      let detail = out.warning
+      try { await ctx.get('sessions')?.refresh?.() }
+      catch { detail = [detail,'列表刷新失败，请手动刷新'].filter(Boolean).join(' · ') }
+      notify({text,detail,recover:out.key,action})
+    } catch(e) {
+      const reason = e.message || '请稍后重试'
+      notify({text:verb+'失败'+(reason.length>72?'':' · '+reason),error:true,detail:reason.length>72?reason:null})
+    } finally { clearTimeout(timer); pending.delete(token) }
+  }
+
   function Overlay(){
     const [request,setRequest] = useState(null)
-    useEffect(()=>{launch=(value={})=>setRequest(value);return ()=>{launch=null}},[])
-    return <><style>{css}</style>{request&&<Panel request={request} close={()=>setRequest(null)}/>}</>
+    const [notice,notify] = useState(null)
+    function report(value) {
+      const menus = ctx.get('contextMenus')
+      if (!menus?.notify || value.pending || value.detail) return notify(value)
+      notify(null)
+      const recovery = value.recover ? {
+        label:value.action==='move'?'恢复原会话':'撤销',
+        failureLabel:'恢复失败，请从会话回收站重试',
+        run:()=>direct({action:'recover',key:value.recover},report),
+      } : undefined
+      try { menus.notify(value.text,!value.error,recovery) }
+      catch { notify(value) }
+    }
+    useEffect(()=>{
+      launch=(value={})=>{
+        if (value.id && (value.action==='trash' || (value.target && ['move','copy'].includes(value.action)))) {
+          return direct(value,report)
+        }
+        setRequest(value)
+      }
+      return ()=>{launch=null}
+    },[])
+    useEffect(()=>{
+      if (!notice || notice.pending || notice.detail) return
+      const timer=setTimeout(()=>notify(null),notice.recover||notice.error?7500:3500)
+      return ()=>clearTimeout(timer)
+    },[notice])
+    return <><style>{css}</style>{request&&<Panel request={request} close={()=>setRequest(null)}/>}
+      {notice && <div className="dsm-toast" role={notice.error?'alert':'status'}>
+        <div><span>{notice.text}</span>
+          {notice.detail && <details key={notice.detail}><summary>查看详情</summary>{notice.detail}</details>}
+        </div>
+        {notice.recover && <button type="button" title={notice.action==='move'?'恢复原会话，保留目标副本':'撤销移入回收站'}
+          onClick={()=>{notify(null);direct({action:'recover',key:notice.recover},notify)}}>
+          {notice.action==='move'?'恢复原会话':'撤销'}</button>}
+        <Button name="close" hint="关闭提示" onClick={()=>notify(null)}/>
+      </div>}
+    </>
   }
   const Launcher = ()=> <Button name="manage" hint="会话管理" className="dsm-launch" onClick={()=>launch?.()}/>
   const Settings = ()=> <div className="dsm-settings"><h2>会话管理</h2>
-    <button className="dsm-launch" onClick={()=>launch?.()}><Icon name="manage"/>打开会话管理</button>
-    <button className="dsm-launch" onClick={()=>launch?.({action:'trashList'})}><Icon name="trash"/>会话回收站</button>
+    {[['manage','打开会话管理','导入、导出或批量整理会话'],['trash','会话回收站','恢复已删除或迁移前的会话']].map(([icon,label,hint])=>
+      <button type="button" aria-label={label} key={icon} className="dsm-launch" onClick={()=>launch?.(icon==='trash'?{action:'trashList'}:{})}>
+        <Icon name={icon} size={19}/><span>{label}<small>{hint}</small></span><Icon name="move"/>
+      </button>)}
   </div>
   return {inject:['slots'],apply(context){
     ctx=context
     ctx.provide('sessionManagement',{open:request=>launch?.(request)})
     ctx.inject(['contextMenus'], scope=>scope.effect(()=>scope.contextMenus.register({
       id:'dsm.transfer', target:'session', order:400,
-      resolve:({sessionId})=>[['copy','复制到工作区…'],['move','迁移到工作区…'],['trash','移入回收站…']].map(([action,label],i)=>({
-        id:'dsm.'+action,label,separatorBefore:i===0,danger:action==='trash',
-        run:()=>launch?.({action,id:sessionId}),
-      })),
+      async resolve({sessionId,displayTitle},signal) {
+        // Opening a context menu shouldn't scan every stored conversation.
+        const {projects,project} = await api({action:'destinations',id:sessionId},signal)
+        if (signal?.aborted) return []
+        const run = (action,target)=>launch?.({action,target,id:sessionId,title:displayTitle,from:project})
+        const destinations = (action,label)=>{
+          const choices = projects.filter(w=>action==='copy'||w.id!==project)
+          const children = choices.map(w=>{
+            const name = [w.group,w.title].filter(Boolean).join(' / ')
+            const duplicate = choices.some(other=>other.id!==w.id && other.title===w.title && other.group===w.group)
+            return {id:'dsm.'+action+'.'+w.id,label:duplicate?name+' · '+w.path:name,run:()=>run(action,w.id)}
+          })
+          return {id:'dsm.'+action,label,children,disabled:!children.length,separatorBefore:action==='copy'}
+        }
+        return [destinations('copy','复制到工作区'),destinations('move','迁移到工作区'),
+          {id:'dsm.trash',label:'移入回收站',danger:true,run:()=>run('trash')}]
+      },
     })))
     function register(name,component,extra={}) {
       ctx.slots.inject(name,()=>ctx.slots.register({name,id,registrant:id,order:30,...extra},component))
