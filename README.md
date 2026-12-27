@@ -1,6 +1,8 @@
 # @yangyuchen/dsh-session-management
 
-面向 DeepSeek Harness 桌面版与 Web 版的会话管理插件。以 **DSH 0.3.0-rc.2** 为开发和测试基线。支持本地会话导入导出、批量迁移、回收站、重命名、归档与永久删除。可以单独安装，无需项目工作区插件。
+面向 DeepSeek Harness 桌面版与 Web 版的会话管理插件。2.0.0 以 **DSH 0.4.0-rc.1** 为开发和测试基线。支持本地会话导入导出、批量迁移、回收站、重命名、归档与永久删除。可以单独安装，无需项目工作区插件。
+
+复制或迁移到 DSH 0.4 的工作区时，主会话和子会话都使用目标环境的主目录，并跟随目标环境的多目录设置。历史事件保留在副本里。恢复原记录时优先核对原工作区 ID 和主目录，主目录已更改时请先还原目录设置。
 
 ## 安装
 
@@ -55,4 +57,4 @@ OpenCode 默认数据库为 `~/.local/share/opencode/opencode.db`，支持绝对
 
 使用 Node.js 24 执行 `npm ci`、`npm run build`、`npm test`。测试使用临时目录中的 DSH 原生 Session Store、Session Data、JSONL 和 Zstd 持久化后端，项目注册表使用测试替身。测试不读取个人真实对话。
 
-接口和格式参考 [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness/tree/dsh-v0.3.0-rc.2)、[dsh-chat-import](https://github.com/Nwflower/dsh-chat-import)、[Ferry](https://github.com/williamfzc/ferry) 和 [OpenCode CLI](https://opencode.ai/docs/cli/)。
+接口和格式参考 [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness/tree/dsh-v0.4.0-rc.1)、[dsh-chat-import](https://github.com/Nwflower/dsh-chat-import)、[Ferry](https://github.com/williamfzc/ferry) 和 [OpenCode CLI](https://opencode.ai/docs/cli/)。

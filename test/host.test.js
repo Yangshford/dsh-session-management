@@ -339,3 +339,41 @@ test('context menu returns workspaces and current owner without session contents
   assert.deepEqual(result.projects.map(w=>w.id),projects.map(w=>w.id))
   assert.ok(!('rows' in result))
 })
+
+test('0.4 moves the session tree to the new environment and restores originals by workspace ID', async t => {
+  const f = await fixture(t)
+  const {projects,ctx,db,id,entry,run} = f
+  const paths = projects.map(w => w.path)
+  const registry = ctx.workspaceRegistry
+  registry.environments = {mainDirectory:key => paths[key]}
+  for (const [i,w] of projects.entries()) {
+    w.defaultEnvironmentId = String(i)
+    delete w.path
+  }
+  assert.deepEqual((await run({action:'destinations',id})).projects.map(w=>w.path), paths)
+  const writer = await db.open(id,'write')
+  try {
+    const seq = (await writer.read()).events.length
+    await writer.append([{type:'environment/change',seq,time:Date.now(),data:{id:'0'}},
+      {type:'workspace-root/change',seq:seq+1,time:Date.now(),data:{cwd:paths[0]}}])
+    await writer.flush()
+  } finally { await writer.close() }
+  await addBranch(f)
+  const original = await logOf(db,id)
+  const moved = await run({...await entry(),action:'move',project:'two'})
+  const records = await db.list()
+  assert.equal(records.length,4)
+  for (const {header} of records) {
+    assert.equal(header.cwd,paths[1])
+    const events = await logOf(db,header.id)
+    assert.equal(events.findLast(e=>e.type==='environment/change').data.id,'1')
+    assert.equal(events.findLast(e=>e.type==='workspace-root/change').data.cwd,paths[1])
+  }
+  paths[1] = paths[0]
+  projects.reverse()
+  await run({action:'recover',key:moved.key})
+  assert.equal((await entry()).project,'one')
+  assert.deepEqual(await logOf(db,id),original)
+  const imported = await run({action:'import',raw,project:'two'})
+  assert.equal((await db.stat(imported.id)).header.cwd,paths[1])
+})
